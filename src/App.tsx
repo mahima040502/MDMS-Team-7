@@ -1,6 +1,6 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
-import Layout from "./components/Layout";
+import Layout from "./shared/layout/AppLayout";
 const Login = lazy(()=>import("./pages/Login"));
 const Forgot = lazy(()=>import("./pages/Forgot"));
 const Reset = lazy(()=>import("./pages/Reset"));

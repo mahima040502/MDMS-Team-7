@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Bell, Menu, Moon, Sun, Zap, UserCircle, ChevronDown } from "lucide-react";
-import { useTheme } from "../theme";
+import { useTheme } from "../shared/theme/useTheme";
 import type { Role } from "../types";
 const menus:Record<Role,{label:string;path:string}[]> = {
  user:[{label:"Dashboard",path:"/user/dashboard"},{label:"Bills & Payments",path:"/user/bills"},{label:"Meter Data",path:"/user/meter-data"},{label:"Alerts",path:"/user/alerts"}],
@@ -10,7 +10,8 @@ const menus:Record<Role,{label:string;path:string}[]> = {
 };
 export default function Layout(){
  const loc=useLocation(), nav=useNavigate(), [open,setOpen]=useState(false),[profile,setProfile]=useState(false);
- const {dark,toggle}=useTheme();
+ const {theme,toggleTheme}=useTheme();
+ const dark=theme==="dark";
  const role:Role=loc.pathname.startsWith("/user")?"user":loc.pathname.startsWith("/zone")?"zone":"enterprise";
  const title=useMemo(()=>menus[role].find(m=>m.path===loc.pathname)?.label ?? (loc.pathname==="/profile"?"Profile & Settings":"MDMS"),[role,loc.pathname]);
  return <div className="shell">
@@ -19,6 +20,6 @@ export default function Layout(){
    <div className="sidebar-foot">Meter Data Management<br/><small>Phase 1 · Demo</small></div>
   </aside>
   {open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close menu"/>}
-  <section className="main-area"><header className="topbar"><button className="icon-btn mobile-menu" onClick={()=>setOpen(!open)}><Menu/></button><div><div className="eyebrow">METER DATA MANAGEMENT SYSTEM</div><strong>{title}</strong></div><div className="top-actions"><button className="icon-btn" title="Notifications"><Bell/><i className="dot"/></button><button className="icon-btn" onClick={toggle} title="Toggle theme">{dark?<Sun/>:<Moon/>}</button><select aria-label="Language" className="language"><option>English</option><option>Hindi (demo)</option></select><div className="profile-wrap"><button className="profile-btn" onClick={()=>setProfile(!profile)}><UserCircle/> <span>Demo User</span><ChevronDown size={15}/></button>{profile&&<div className="profile-menu"><button onClick={()=>{nav("/profile");setProfile(false)}}>Profile & Settings</button><button onClick={()=>nav("/login")}>Logout</button></div>}</div></div></header><main className="content"><Outlet/></main></section>
+  <section className="main-area"><header className="topbar"><button className="icon-btn mobile-menu" onClick={()=>setOpen(!open)}><Menu/></button><div><div className="eyebrow">METER DATA MANAGEMENT SYSTEM</div><strong>{title}</strong></div><div className="top-actions"><button className="icon-btn" title="Notifications"><Bell/><i className="dot"/></button><button className="icon-btn" onClick={toggleTheme} title="Toggle theme">{dark?<Sun/>:<Moon/>}</button><select aria-label="Language" className="language"><option>English</option><option>Hindi (demo)</option></select><div className="profile-wrap"><button className="profile-btn" onClick={()=>setProfile(!profile)}><UserCircle/> <span>Demo User</span><ChevronDown size={15}/></button>{profile&&<div className="profile-menu"><button onClick={()=>{nav("/profile");setProfile(false)}}>Profile & Settings</button><button onClick={()=>nav("/login")}>Logout</button></div>}</div></div></header><main className="content"><Outlet/></main></section>
  </div>;
 }
