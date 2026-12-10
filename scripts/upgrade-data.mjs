@@ -17,8 +17,10 @@ export function openDatabase() {
   const byUser = new Map(db.users.map((u) => [u.id, u]));
   const byMeter = new Map(db.meters.map((m) => [m.id, m]));
   const byBill = new Map(db.bills.map((b) => [b.id, b]));
+  const seedPassword = process.env.MDMS_SEED_PASSWORD;
+  if (!seedPassword || seedPassword.length < 8) throw new Error("Set MDMS_SEED_PASSWORD to at least eight characters for the initial seed.");
   for (const user of db.users) {
-    user.passwordHash = hashPassword("Training2026");
+    user.passwordHash = hashPassword(seedPassword);
     user.createdAt =
       db.bills
         .filter((b) => b.userId === user.id)

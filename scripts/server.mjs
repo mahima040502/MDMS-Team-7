@@ -1,3 +1,6 @@
+import { engine } from "./phase3/engine.mjs";
+import { mountPhase3 } from "./phase3/routes.mjs";
+import { mountDocs } from "./phase3/openapi.mjs";
 import { openDatabase } from "./upgrade-data.mjs";
 import jsonServer from "json-server";
 import { randomBytes, createHash } from "node:crypto";
@@ -7,6 +10,8 @@ import { deliverVerification } from "./verification-mail.mjs";
 
 const app = jsonServer.create();
 const db = jsonServer.router(openDatabase()).db;
+const core = engine(db);
+mountDocs(app);
 const sessions = new Map();
 const rows = (name) => db.get(name).value();
 const byId = (name, id) => rows(name).find((row) => row.id === id);
@@ -74,7 +79,8 @@ app.post("/auth/login", (req, res) => {
   if (user.status !== "Active") fail("This account is deactivated.", 403);
   if (user.verification && user.verification !== "accepted") fail("Email verification is " + user.verification + ".", 403);
   const token = random();
-  sessions.set(token, user.id);
+  sessions.set(token, {id:user.id, seen:Date.now()});
+  core.audit(user,"LOGIN","auth"); db.write();
   res.json({ token, user: publicUser(user) });
 });
 app.post("/auth/forgot", (req, res) => {
@@ -123,7 +129,7 @@ app.post("/auth/reset", (req, res) => {
 function invalidate(userId) {
   for (const record of rows("passwordResetTokens"))
     if (record.userId === userId) record.used = true;
-  for (const [key, id] of sessions) if (id === userId) sessions.delete(key);
+  for (const [key, session] of sessions) if (session.id === userId) sessions.delete(key);
 }
 // Opening a link never decides the request. Only the explicit button submits it.
 app.post("/auth/verify-email", (req, res) => {
@@ -148,13 +154,19 @@ async function sendRegistrationMail(user) {
 app.get("/dev/mailbox", (_, res) => res.json(rows("mails").slice().reverse()));
 app.use((req, res, next) => {
   const token = req.headers.authorization?.replace(/^Bearer /, "");
-  const user = byId("users", sessions.get(token));
+  const session = sessions.get(token);
+  if (session && Date.now()-session.seen >= Number(core.policy().autoLogout || 30)*60000) {
+    sessions.delete(token); return res.status(401).json({message:"Session expired."});
+  }
+  if (session) session.seen=Date.now();
+  const user = byId("users", session?.id);
   if (!user || user.status !== "Active")
     return res.status(401).json({ message: "Please sign in." });
   req.actor = user;
   req.token = token;
   next();
 });
+mountPhase3(app,core,{db,fail,visible});
 app.post("/notifications/mark-read", (req, res) => {
   if (!Array.isArray(req.body.ids)) fail("Choose notifications.");
   const ids = new Set(req.body.ids);
@@ -167,6 +179,7 @@ app.post("/notifications/mark-read", (req, res) => {
 app.get("/auth/session", (req, res) => res.json(publicUser(req.actor)));
 app.post("/auth/logout", (req, res) => {
   sessions.delete(req.token);
+  core.audit(req.actor,"LOGOUT","auth"); db.write();
   res.sendStatus(204);
 });
 app.patch("/profile", (req, res) => {
@@ -193,7 +206,7 @@ app.patch("/profile", (req, res) => {
   if (password) {
     user.passwordHash = hashPassword(password);
     invalidate(user.id);
-    sessions.set(req.token, user.id);
+    sessions.set(req.token, {id:user.id, seen:Date.now()});
   }
   Object.assign(user, {
     name: name.trim(),
@@ -213,6 +226,8 @@ const collections = [
   "users",
   "bills",
   "billDays",
+  "payments",
+  "messages",
   "readings",
   "alerts",
   "notifications",
@@ -221,7 +236,7 @@ const collections = [
   "chartSeries",
 ];
 function visible(name, row, user) {
-  if (name === "notifications") return row.userId === user.id;
+  if (name === "notifications" || name === "messages") return row.userId === user.id;
   if (area(user) === "enterprise") return true;
   if (name === "zones") return row.id === user.zoneId;
   if (area(user) === "zone")
@@ -231,7 +246,7 @@ function visible(name, row, user) {
     );
   if (name === "users") return row.id === user.id;
   return (
-    ["meters", "bills", "billDays", "readings", "alerts"].includes(name) &&
+    ["meters", "bills", "billDays", "readings", "alerts", "payments"].includes(name) &&
     row.ownerId === user.id
   );
 }
@@ -349,6 +364,7 @@ app.post("/zones", (req, res, next) => {
     totalMeters: 0,
   };
   rows("zones").push(zone);
+  core.audit(req.actor,"CREATE","zones/"+zone.id);
   rows("settings").push({
     id: nextId("settings"),
     scope: "zone",
@@ -407,6 +423,7 @@ app.post("/meters", (req, res) => {
   if (area(req.actor) !== "zone") fail("Zone admin access required.", 403);
   const meter = makeMeter(req.body, req.actor.zoneId, nextId("meters"));
   rows("meters").push(meter);
+  core.audit(req.actor,"CREATE","meters/"+meter.id);
   db.write();
   res.status(201).json(meter);
 });
@@ -438,6 +455,7 @@ app.post("/meters/import", (req, res) => {
   // Recheck the entire file on confirmation before writing any of its rows.
   if (req.body.confirm && ready.length === preview.length) {
     rows("meters").push(...ready);
+    core.audit(req.actor,"IMPORT","meters/"+ready.length);
     db.write();
   }
   res.json(preview);
@@ -552,6 +570,15 @@ app.patch("/:collection/:id", (req, res) => {
           ];
     }
   }
+  if (collection === "settings") {
+    for (const k of ["autoLogout","dataRetention","auditRetention","abnormalFrequency","inactiveDuration","highConsumption","lowConsumption"]) {
+      if (body[k] !== undefined && (!Number.isFinite(Number(body[k])) || Number(body[k]) < (k.endsWith("Consumption") ? 0 : 0.000001))) fail("Invalid "+k);
+    }
+    if (body.timeZone !== undefined) {
+      try { new Intl.DateTimeFormat("en",{timeZone:body.timeZone}); } catch { fail("Unknown time zone."); }
+    }
+  }
+  if (["settings","zones","meters"].includes(collection)) core.audit(actor,body.status || "UPDATE",collection+"/"+id);
   for (const key of keys) if (body[key] !== undefined) record[key] = body[key];
   db.write();
   res.json(collection === "users" ? publicUser(record) : record);
@@ -561,4 +588,6 @@ app.use((error, req, res, next) => {
     message: error.status ? error.message : "Could not complete the request.",
   });
 });
-app.listen(Number(process.env.PORT) || 3000, "127.0.0.1");
+const server = app.listen(Number(process.env.PORT ?? 3000), "127.0.0.1", () => {
+  process.send?.({port:server.address().port});
+});
